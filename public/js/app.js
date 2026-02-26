@@ -1,0 +1,325 @@
+// MusicBox - Main orchestration
+
+import { startAuth, handleCallback, checkAuth, initPlayer, play, queueTrack } from './spotify.js';
+import { initMood, stopMood, isRunning as isMoodRunning } from './mood.js';
+import * as ui from './ui.js';
+
+const CLIENT_ID = document.querySelector('meta[name="spotify-client-id"]')?.content;
+
+// App state
+let player = null;
+let deviceId = null;
+let isPlaying = false;
+let currentTrack = null;
+let trackQueue = []; // Resolved tracks waiting to play
+let recentTracks = []; // Last 20 played (sent to Claude for variety)
+let sessionStart = Date.now();
+let progressInterval = null;
+let sessionTimerInterval = null;
+let currentMood = 'unknown';
+
+async function boot() {
+  console.log('MusicBox booting...');
+
+  // Handle callback if returning from Spotify auth
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('code')) {
+    try {
+      await handleCallback();
+    } catch (err) {
+      console.error('Auth callback failed:', err);
+      ui.showError(err.message);
+      ui.showLogin();
+      return;
+    }
+  }
+
+  // Check if authenticated
+  const authed = await checkAuth();
+  if (!authed) {
+    ui.showLogin();
+    return;
+  }
+
+  // Show app, init player
+  ui.showApp();
+
+  try {
+    const result = await initPlayer(onPlayerReady, onPlayerStateChanged, onPlayerError);
+    player = result.player;
+    deviceId = result.deviceId;
+  } catch (err) {
+    console.error('Player init failed:', err);
+    ui.showError('Failed to initialize Spotify player');
+    return;
+  }
+
+  // Init mood detection based on saved preference
+  const camEnabled = localStorage.getItem('musicbox-cam') !== 'off';
+  if (camEnabled) {
+    startCamera();
+  }
+  updateCamButton();
+
+  // Listen for mood events
+  document.addEventListener('moodUpdate', (e) => {
+    currentMood = e.detail.mood;
+    ui.updateMood(e.detail.mood, e.detail.color);
+  });
+
+  // Camera toggle
+  document.getElementById('cam-toggle').addEventListener('click', toggleCamera);
+
+  // Start session timer
+  sessionTimerInterval = setInterval(() => ui.updateSessionTimer(sessionStart), 10000);
+  ui.updateSessionTimer(sessionStart);
+
+  // Wire controls
+  wireControls();
+  wireKeyboard();
+}
+
+function onPlayerReady(id) {
+  deviceId = id;
+  console.log('Player ready:', deviceId);
+}
+
+function onPlayerStateChanged(state) {
+  if (!state) return;
+
+  const track = state.track_window?.current_track;
+  isPlaying = !state.paused;
+  ui.updatePlayButton(isPlaying);
+
+  if (track) {
+    const trackData = {
+      name: track.name,
+      artist: track.artists.map(a => a.name).join(', '),
+      albumArt: track.album?.images?.[0]?.url,
+      uri: track.uri,
+    };
+
+    // Track changed
+    if (!currentTrack || currentTrack.uri !== track.uri) {
+      currentTrack = trackData;
+      ui.updateNowPlaying(trackData);
+      addToRecent(trackData);
+      updateQueueDisplay();
+    }
+
+    // Update progress
+    ui.updateProgress(state.position, state.duration);
+  }
+
+  // Start/stop progress polling
+  if (isPlaying && !progressInterval) {
+    startProgressPolling();
+  } else if (!isPlaying && progressInterval) {
+    clearInterval(progressInterval);
+    progressInterval = null;
+  }
+
+  // Check if queue is ending - if few tracks remain, could prompt for more
+  const upcoming = state.track_window?.next_tracks || [];
+  if (upcoming.length <= 1 && isPlaying && trackQueue.length === 0) {
+    showQueueEndingHint();
+  }
+}
+
+function onPlayerError(type, message) {
+  console.error(`Player error [${type}]:`, message);
+  if (type === 'account') {
+    ui.showError('Spotify Premium is required for MusicBox playback.');
+  } else {
+    ui.showError(message);
+  }
+}
+
+function startProgressPolling() {
+  progressInterval = setInterval(async () => {
+    if (!player) return;
+    const state = await player.getCurrentState();
+    if (state) {
+      ui.updateProgress(state.position, state.duration);
+    }
+  }, 1000);
+}
+
+function addToRecent(track) {
+  recentTracks.push({ artist: track.artist, title: track.name });
+  if (recentTracks.length > 20) recentTracks.shift();
+}
+
+function updateQueueDisplay() {
+  ui.updateQueueCount(trackQueue.length);
+}
+
+let queueHintShown = false;
+function showQueueEndingHint() {
+  if (queueHintShown) return;
+  queueHintShown = true;
+  ui.showDjNote('Queue is running low - tell me what you need next!');
+  setTimeout(() => { queueHintShown = false; }, 30000);
+}
+
+// Camera toggle
+function startCamera() {
+  initMood().then((ok) => {
+    if (ok) updateCamButton();
+  });
+}
+
+function toggleCamera() {
+  if (isMoodRunning()) {
+    stopMood();
+    localStorage.setItem('musicbox-cam', 'off');
+  } else {
+    startCamera();
+    localStorage.setItem('musicbox-cam', 'on');
+  }
+  updateCamButton();
+}
+
+function updateCamButton() {
+  const btn = document.getElementById('cam-toggle');
+  const running = isMoodRunning();
+  btn.classList.toggle('active', running);
+  btn.title = running ? 'Camera on (click to disable)' : 'Camera off (click to enable)';
+}
+
+// DJ request
+async function requestDj(workContext) {
+  if (!workContext.trim()) return;
+
+  ui.showLoading(true);
+  try {
+    const res = await fetch('/api/dj', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workContext,
+        mood: currentMood,
+        recentTracks,
+      }),
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'DJ request failed');
+    }
+
+    const data = await res.json();
+
+    if (data.tracks.length === 0) {
+      ui.showError('No tracks found - try a different description');
+      return;
+    }
+
+    // Show DJ note
+    if (data.djNote) ui.showDjNote(data.djNote);
+
+    // Queue tracks
+    const uris = data.tracks.map(t => t.uri);
+    trackQueue = data.tracks;
+
+    // Play immediately if nothing is currently playing
+    if (!isPlaying) {
+      await play(deviceId, uris);
+    } else {
+      // Queue each track behind current playback
+      for (const uri of uris) {
+        await queueTrack(deviceId, uri);
+      }
+    }
+
+    updateQueueDisplay();
+  } catch (err) {
+    console.error('DJ request error:', err);
+    ui.showError(err.message);
+  } finally {
+    ui.showLoading(false);
+  }
+}
+
+// Wire up controls
+function wireControls() {
+  // Play/pause
+  document.getElementById('btn-play').addEventListener('click', () => {
+    player?.togglePlay();
+  });
+
+  // Previous
+  document.getElementById('btn-prev').addEventListener('click', () => {
+    player?.previousTrack();
+  });
+
+  // Next
+  document.getElementById('btn-next').addEventListener('click', () => {
+    player?.nextTrack();
+  });
+
+  // Volume
+  document.getElementById('volume-slider').addEventListener('input', (e) => {
+    const vol = parseInt(e.target.value) / 100;
+    player?.setVolume(vol);
+  });
+
+  // Progress bar seek
+  document.getElementById('progress-bar').addEventListener('click', async (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pct = (e.clientX - rect.left) / rect.width;
+    const state = await player?.getCurrentState();
+    if (state) {
+      player?.seek(pct * state.duration);
+    }
+  });
+
+  // Chat input
+  const chatInput = document.getElementById('chat-input');
+  const chatSend = document.getElementById('chat-send');
+
+  chatSend.addEventListener('click', () => {
+    requestDj(chatInput.value);
+    chatInput.value = '';
+  });
+
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      requestDj(chatInput.value);
+      chatInput.value = '';
+    }
+  });
+}
+
+// Keyboard shortcuts
+function wireKeyboard() {
+  document.addEventListener('keydown', (e) => {
+    // Don't capture when typing in input
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+    switch (e.code) {
+      case 'Space':
+        e.preventDefault();
+        player?.togglePlay();
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        player?.nextTrack();
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        player?.previousTrack();
+        break;
+    }
+  });
+}
+
+// Login button
+document.getElementById('login-btn')?.addEventListener('click', () => {
+  if (CLIENT_ID) startAuth(CLIENT_ID);
+  else ui.showError('Spotify Client ID not configured');
+});
+
+// Boot
+boot();

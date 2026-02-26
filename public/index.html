@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="spotify-client-id" content="{{SPOTIFY_CLIENT_ID}}">
+  <title>MusicBox</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <!-- Login overlay -->
+  <div id="login-overlay">
+    <div class="login-card">
+      <h1>MusicBox</h1>
+      <p>Your personal AI DJ</p>
+      <button id="login-btn">Connect Spotify</button>
+      <div id="error-message" style="display:none"></div>
+    </div>
+  </div>
+
+  <!-- Main app (hidden until auth) -->
+  <div id="app" style="display:none">
+    <!-- Status bar -->
+    <div id="status-bar">
+      <button id="cam-toggle" class="cam-btn" title="Toggle camera">
+        <span id="cam-icon">&#9673;</span>
+      </button>
+      <span id="mood-dot" class="mood-dot"></span>
+      <span id="mood-label">unknown</span>
+      <span id="session-timer">0h 0m</span>
+    </div>
+
+    <!-- Now playing -->
+    <div id="now-playing">
+      <img id="album-art" src="" alt="" width="80" height="80">
+      <div id="track-info">
+        <div id="track-name">No track playing</div>
+        <div id="artist-name"></div>
+      </div>
+    </div>
+
+    <!-- Progress bar -->
+    <div id="progress-container">
+      <div id="progress-bar">
+        <div id="progress-fill"></div>
+      </div>
+      <span id="progress-time">0:00</span>
+    </div>
+
+    <!-- Controls -->
+    <div id="controls">
+      <button id="btn-prev" class="ctrl-btn" title="Previous">&#9664;</button>
+      <button id="btn-play" class="ctrl-btn play-btn" title="Play/Pause">&#9654;</button>
+      <button id="btn-next" class="ctrl-btn" title="Next">&#9654;</button>
+      <div id="volume-container">
+        <span class="volume-icon">&#128264;</span>
+        <input type="range" id="volume-slider" min="0" max="100" value="50">
+      </div>
+    </div>
+
+    <!-- DJ note -->
+    <div id="dj-note"></div>
+
+    <!-- Chat input -->
+    <div id="chat-container">
+      <div id="chat-input-wrap">
+        <input type="text" id="chat-input" placeholder="What are you working on?" autocomplete="off">
+        <button id="chat-send" title="Send">&#9654;</button>
+      </div>
+      <div id="queue-count"></div>
+    </div>
+
+    <!-- Loading overlay for DJ requests -->
+    <div id="loading" style="display:none">
+      <div class="spinner"></div>
+      <span>Your DJ is picking tracks...</span>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
