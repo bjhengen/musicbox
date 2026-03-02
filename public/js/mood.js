@@ -6,6 +6,7 @@ const MOODS = {
   happy: { color: '#A5D6A7', label: 'happy' },
   stressed: { color: '#EF9A9A', label: 'stressed' },
   tired: { color: '#CE93D8', label: 'tired' },
+  energetic: { color: '#FFD54F', label: 'energetic' },
   unknown: { color: '#666', label: 'unknown' },
 };
 
@@ -29,18 +30,21 @@ const BLENDSHAPE_WEIGHTS = {
   // Focused signals (squinting, concentrated gaze)
   eyeSquintLeft: { mood: 'focused', weight: 0.4 },
   eyeSquintRight: { mood: 'focused', weight: 0.4 },
-  browOuterUpLeft: { mood: 'focused', weight: -0.3 }, // NOT raised = focused
-  browOuterUpRight: { mood: 'focused', weight: -0.3 },
 
-  // Tired signals
-  eyeBlinkLeft: { mood: 'tired', weight: 0.2 },
-  eyeBlinkRight: { mood: 'tired', weight: 0.2 },
-  eyeLookDownLeft: { mood: 'tired', weight: 0.3 },
-  eyeLookDownRight: { mood: 'tired', weight: 0.3 },
-  jawOpen: { mood: 'tired', weight: 0.2 }, // yawning
+  // Tired signals (reduced — removed jawOpen and eyeBlink as too noisy)
+  eyeLookDownLeft: { mood: 'tired', weight: 0.2 },
+  eyeLookDownRight: { mood: 'tired', weight: 0.2 },
+
+  // Anti-tired: wide eyes indicate alertness
+  eyeWideLeft: { mood: 'tired', weight: -0.3 },
+  eyeWideRight: { mood: 'tired', weight: -0.3 },
 };
 
+// Blendshapes tracked for variance (expression animation detection)
+const VARIANCE_SHAPES = ['mouthSmileLeft', 'mouthSmileRight', 'jawOpen', 'mouthFrownLeft', 'mouthFrownRight'];
+
 const ROLLING_WINDOW = 30;
+const MOTION_WINDOW = 15;
 const history = [];
 
 let faceLandmarker = null;
@@ -48,9 +52,77 @@ let video = null;
 let running = false;
 let animFrameId = null;
 
-function computeMood(blendshapes) {
-  const scores = { focused: 0.2, happy: 0, stressed: 0, tired: 0 }; // slight focus bias
+// Motion tracking state
+let prevNosePos = null;
+const motionDeltas = [];
 
+// Variance tracking state
+let prevVarianceValues = null;
+const varianceDeltas = [];
+
+function getSmileScore(blendshapes) {
+  let score = 0;
+  for (const shape of blendshapes) {
+    if (shape.categoryName === 'mouthSmileLeft' || shape.categoryName === 'mouthSmileRight') {
+      score += shape.score;
+    }
+  }
+  return score / 2;
+}
+
+function getJawOpen(blendshapes) {
+  for (const shape of blendshapes) {
+    if (shape.categoryName === 'jawOpen') return shape.score;
+  }
+  return 0;
+}
+
+function updateMotion(landmarks) {
+  if (!landmarks?.[0]) return 0;
+
+  const nose = landmarks[0][1]; // nose tip landmark
+  if (!nose) return 0;
+
+  if (prevNosePos) {
+    const dx = nose.x - prevNosePos.x;
+    const dy = nose.y - prevNosePos.y;
+    const delta = Math.sqrt(dx * dx + dy * dy);
+    motionDeltas.push(delta);
+    if (motionDeltas.length > MOTION_WINDOW) motionDeltas.shift();
+  }
+  prevNosePos = { x: nose.x, y: nose.y };
+
+  if (motionDeltas.length === 0) return 0;
+  return motionDeltas.reduce((a, b) => a + b, 0) / motionDeltas.length;
+}
+
+function updateVariance(blendshapes) {
+  const current = {};
+  for (const shape of blendshapes) {
+    if (VARIANCE_SHAPES.includes(shape.categoryName)) {
+      current[shape.categoryName] = shape.score;
+    }
+  }
+
+  if (prevVarianceValues) {
+    let totalDelta = 0;
+    for (const name of VARIANCE_SHAPES) {
+      const diff = Math.abs((current[name] || 0) - (prevVarianceValues[name] || 0));
+      totalDelta += diff;
+    }
+    varianceDeltas.push(totalDelta);
+    if (varianceDeltas.length > MOTION_WINDOW) varianceDeltas.shift();
+  }
+  prevVarianceValues = current;
+
+  if (varianceDeltas.length === 0) return 0;
+  return varianceDeltas.reduce((a, b) => a + b, 0) / varianceDeltas.length;
+}
+
+function computeMood(blendshapes, landmarks) {
+  const scores = { focused: 0, happy: 0, stressed: 0, tired: 0, energetic: 0 };
+
+  // Apply blendshape weights
   for (const shape of blendshapes) {
     const mapping = BLENDSHAPE_WEIGHTS[shape.categoryName];
     if (mapping) {
@@ -58,9 +130,39 @@ function computeMood(blendshapes) {
     }
   }
 
-  // Normalize
+  // Motion and variance analysis
+  const motion = updateMotion(landmarks);
+  const variance = updateVariance(blendshapes);
+  const smile = getSmileScore(blendshapes);
+  const jawOpen = getJawOpen(blendshapes);
+
+  // Contextual jawOpen gating
+  if (jawOpen > 0.15) {
+    if (smile > 0.3) {
+      // Open mouth + smile = singing/laughing → energetic
+      scores.energetic += jawOpen * 0.4;
+    } else if (motion < 0.005 && smile < 0.1) {
+      // Open mouth + still + no smile = yawning → tired
+      scores.tired += jawOpen * 0.3;
+    }
+    // Otherwise ambiguous — ignore
+  }
+
+  // Motion and variance boost energetic (requires positive valence)
+  const positiveValence = smile > 0.15 || scores.happy > 0.1;
+  if (positiveValence) {
+    if (motion > 0.008) scores.energetic += motion * 8;
+    if (variance > 0.05) scores.energetic += variance * 3;
+  }
+
+  // Small focused stillness bonus — only when genuinely still and neutral
+  if (motion < 0.003 && variance < 0.02 && smile < 0.2 && jawOpen < 0.1) {
+    scores.focused += 0.08;
+  }
+
+  // Find winner
   const max = Math.max(...Object.values(scores));
-  if (max < 0.05) return 'focused'; // default to focused if no strong signals
+  if (max < 0.03) return 'focused'; // default to focused if no signals
 
   return Object.entries(scores).sort((a, b) => b[1] - a[1])[0][0];
 }
@@ -102,7 +204,7 @@ function detectLoop(timestamp) {
   try {
     const result = faceLandmarker.detectForVideo(video, timestamp);
     if (result?.faceBlendshapes?.[0]?.categories) {
-      const raw = computeMood(result.faceBlendshapes[0].categories);
+      const raw = computeMood(result.faceBlendshapes[0].categories, result.faceLandmarks);
       const smoothed = rollingMood(raw);
       dispatch(smoothed);
     }
@@ -165,6 +267,11 @@ export function stopMood() {
     video.srcObject.getTracks().forEach(t => t.stop());
     video.srcObject = null;
   }
+  // Reset motion/variance state
+  prevNosePos = null;
+  motionDeltas.length = 0;
+  prevVarianceValues = null;
+  varianceDeltas.length = 0;
   dispatch('unknown');
 }
 

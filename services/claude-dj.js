@@ -11,6 +11,7 @@ Principles:
 - Build energy arcs: don't just pick one vibe, create a mini-journey (e.g., ease in → deep focus → gentle lift)
 - Variety matters: mix genres, decades, and styles. Avoid recommending the same artist twice in one set
 - If mood is "stressed", lean toward calming/grounding tracks. If "tired", pick something gently energizing
+- If "energetic", match or amplify the energy with upbeat, rhythmic tracks
 - Be specific: recommend real tracks by real artists. Prioritize well-known tracks that Spotify will definitely have
 - Consider time of day: morning sessions get different energy than late-night coding
 - If the user mentioned recent tracks, avoid those artists and vary the style
