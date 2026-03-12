@@ -11,12 +11,14 @@ let player = null;
 let deviceId = null;
 let isPlaying = false;
 let currentTrack = null;
-let trackQueue = []; // Resolved tracks waiting to play
-let recentTracks = []; // Last 20 played (sent to Claude for variety)
+let recentTracks = []; // Last 50 played (sent to Claude to prevent repeats)
 let sessionStart = Date.now();
 let progressInterval = null;
 let sessionTimerInterval = null;
 let currentMood = 'unknown';
+let lastWorkContext = null;
+let autoRefillInFlight = false;
+let songsPlayedSinceFill = 0;
 
 async function boot() {
   console.log('MusicBox booting...');
@@ -104,7 +106,12 @@ function onPlayerStateChanged(state) {
       currentTrack = trackData;
       ui.updateNowPlaying(trackData);
       addToRecent(trackData);
-      updateQueueDisplay();
+      songsPlayedSinceFill++;
+
+      // After 2 of 3 songs, queue the next batch so playback is seamless
+      if (songsPlayedSinceFill >= 2 && lastWorkContext) {
+        autoRefill();
+      }
     }
 
     // Update progress
@@ -117,12 +124,6 @@ function onPlayerStateChanged(state) {
   } else if (!isPlaying && progressInterval) {
     clearInterval(progressInterval);
     progressInterval = null;
-  }
-
-  // Check if queue is ending - if few tracks remain, could prompt for more
-  const upcoming = state.track_window?.next_tracks || [];
-  if (upcoming.length <= 1 && isPlaying && trackQueue.length === 0) {
-    showQueueEndingHint();
   }
 }
 
@@ -147,19 +148,22 @@ function startProgressPolling() {
 
 function addToRecent(track) {
   recentTracks.push({ artist: track.artist, title: track.name });
-  if (recentTracks.length > 20) recentTracks.shift();
+  if (recentTracks.length > 50) recentTracks.shift();
 }
 
-function updateQueueDisplay() {
-  ui.updateQueueCount(trackQueue.length);
-}
-
-let queueHintShown = false;
-function showQueueEndingHint() {
-  if (queueHintShown) return;
-  queueHintShown = true;
-  ui.showDjNote('Queue is running low - tell me what you need next!');
-  setTimeout(() => { queueHintShown = false; }, 30000);
+async function autoRefill() {
+  if (autoRefillInFlight || !lastWorkContext) return;
+  autoRefillInFlight = true;
+  songsPlayedSinceFill = 0;
+  try {
+    const moodMsg = currentMood !== 'unknown'
+      ? `Mood: ${currentMood} — picking more tracks...`
+      : 'Picking more tracks to keep you going...';
+    ui.showDjNote(moodMsg);
+    await requestDj(lastWorkContext, true);
+  } finally {
+    autoRefillInFlight = false;
+  }
 }
 
 // Camera toggle
@@ -188,10 +192,11 @@ function updateCamButton() {
 }
 
 // DJ request
-async function requestDj(workContext) {
+async function requestDj(workContext, silent = false) {
   if (!workContext.trim()) return;
 
-  ui.showLoading(true);
+  lastWorkContext = workContext;
+  if (!silent) ui.showLoading(true);
   try {
     const res = await fetch('/api/dj', {
       method: 'POST',
@@ -220,7 +225,7 @@ async function requestDj(workContext) {
 
     // Queue tracks
     const uris = data.tracks.map(t => t.uri);
-    trackQueue = data.tracks;
+    songsPlayedSinceFill = 0;
 
     // Play immediately if nothing is currently playing
     if (!isPlaying) {
@@ -231,13 +236,11 @@ async function requestDj(workContext) {
         await queueTrack(deviceId, uri);
       }
     }
-
-    updateQueueDisplay();
   } catch (err) {
     console.error('DJ request error:', err);
     ui.showError(err.message);
   } finally {
-    ui.showLoading(false);
+    if (!silent) ui.showLoading(false);
   }
 }
 

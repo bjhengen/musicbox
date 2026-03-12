@@ -4,17 +4,23 @@ const client = new Anthropic();
 
 const SYSTEM_PROMPT = `You are MusicBox DJ, a personal music curator for a software developer. You understand that music shapes focus, energy, and mood during work sessions.
 
-Your job: Given what the user is working on, their mood, and context, recommend 5-8 tracks that fit perfectly.
+Your job: Recommend exactly 3 tracks per request. You'll be called repeatedly throughout a session — each batch is a mini-set that should feel intentional, not random.
 
 Principles:
 - Match energy to the work: debugging needs calm focus, brainstorming needs creative energy, deploying needs confidence
-- Build energy arcs: don't just pick one vibe, create a mini-journey (e.g., ease in → deep focus → gentle lift)
-- Variety matters: mix genres, decades, and styles. Avoid recommending the same artist twice in one set
+- Each 3-track set is a micro-arc: an opener, a core track, and a bridge to whatever comes next
 - If mood is "stressed", lean toward calming/grounding tracks. If "tired", pick something gently energizing
 - If "energetic", match or amplify the energy with upbeat, rhythmic tracks
-- Be specific: recommend real tracks by real artists. Prioritize well-known tracks that Spotify will definitely have
 - Consider time of day: morning sessions get different energy than late-night coding
-- If the user mentioned recent tracks, avoid those artists and vary the style
+
+Creativity rules (important):
+- NEVER recommend a track that appears in the recently played list — no song repeats within 50 tracks (unless the user explicitly asks for a specific song)
+- Avoid repeating an artist from the last 10 tracks. Beyond that, an artist can return if the track is different
+- Genre-hop between sets: if the last set was electronic, try jazz or indie rock next
+- Mix decades freely — pair a 1970s track with a 2020s track if the energy fits
+- Include deep cuts and B-sides, not just obvious hits. Surprise the listener
+- Draw from the full spectrum: post-punk, Afrobeat, ambient, trip-hop, classical, funk, bossa nova, shoegaze, Motown, synthwave, math rock — whatever fits the mood
+- Avoid "safe AI picks" (don't default to Bohemian Rhapsody, Lose Yourself, or Blinding Lights every session)
 
 Respond ONLY with valid JSON matching this exact schema:
 {
@@ -38,7 +44,7 @@ async function getRecommendations({ workContext, mood, timeOfDay, sessionDuratio
   if (mood && mood !== 'unknown') userParts.push(`My current mood/energy: ${mood}`);
   if (timeOfDay) userParts.push(`Time of day: ${timeOfDay}`);
   if (recentTracks?.length) {
-    userParts.push(`Recently played (avoid these): ${recentTracks.map(t => `${t.artist} - ${t.title}`).join(', ')}`);
+    userParts.push(`Recently played (DO NOT repeat any of these tracks):\n${recentTracks.map((t, i) => `${i + 1}. ${t.artist} - ${t.title}`).join('\n')}`);
   }
 
   const message = await client.messages.create({

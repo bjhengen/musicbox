@@ -32,7 +32,12 @@ router.post('/', async (req, res) => {
       recentTracks: recentTracks || [],
     });
 
-    // Resolve each track on Spotify
+    // Build a set of recently played for server-side dedup
+    const recentSet = new Set(
+      (recentTracks || []).map(t => `${t.artist}|||${t.title}`.toLowerCase())
+    );
+
+    // Resolve each track on Spotify, skipping repeats
     const resolved = [];
     for (const track of recs.playlist) {
       try {
@@ -49,6 +54,12 @@ router.post('/', async (req, res) => {
         }
 
         if (found) {
+          // Server-side dedup: skip if this resolved track is in recent history
+          const resolvedKey = `${found.artists[0]?.name || track.artist}|||${found.name}`.toLowerCase();
+          if (recentSet.has(resolvedKey)) {
+            console.warn(`Skipping repeat: ${found.artists[0]?.name} - ${found.name}`);
+            continue;
+          }
           resolved.push({
             uri: found.uri,
             name: found.name,
