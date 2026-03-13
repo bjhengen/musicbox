@@ -19,6 +19,10 @@ let currentMood = 'unknown';
 let lastWorkContext = null;
 let autoRefillInFlight = false;
 let songsPlayedSinceFill = 0;
+let lastRefillTime = 0;
+let lastTrackChangeTime = 0;
+const REFILL_COOLDOWN_MS = 5 * 60 * 1000; // 5 min minimum between auto-refills
+const TRACK_CHANGE_DEBOUNCE_MS = 2000;     // ignore URI flicker within 2s
 
 async function boot() {
   console.log('MusicBox booting...');
@@ -101,8 +105,12 @@ function onPlayerStateChanged(state) {
       uri: track.uri,
     };
 
-    // Track changed
+    // Track changed (debounce SDK flicker — ignore changes within 2s)
     if (!currentTrack || currentTrack.uri !== track.uri) {
+      const now = Date.now();
+      if (now - lastTrackChangeTime < TRACK_CHANGE_DEBOUNCE_MS) return;
+      lastTrackChangeTime = now;
+
       currentTrack = trackData;
       ui.updateNowPlaying(trackData);
       addToRecent(trackData);
@@ -152,8 +160,11 @@ function addToRecent(track) {
 }
 
 async function autoRefill() {
+  const now = Date.now();
   if (autoRefillInFlight || !lastWorkContext) return;
+  if (now - lastRefillTime < REFILL_COOLDOWN_MS) return;
   autoRefillInFlight = true;
+  lastRefillTime = now;
   songsPlayedSinceFill = 0;
   try {
     const moodMsg = currentMood !== 'unknown'
