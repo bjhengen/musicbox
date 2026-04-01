@@ -12,6 +12,9 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ error: 'Tell me what you\'re working on' });
     }
 
+    // Detect if user is requesting a specific song — skip dedup for first track
+    const directRequest = /\b(play|put on|queue|i want to hear|listen to)\b/i.test(workContext);
+
     // Determine time of day
     const hour = new Date().getHours();
     let timeOfDay;
@@ -39,7 +42,8 @@ router.post('/', async (req, res) => {
 
     // Resolve each track on Spotify, skipping repeats
     const resolved = [];
-    for (const track of recs.playlist) {
+    for (let i = 0; i < recs.playlist.length; i++) {
+      const track = recs.playlist[i];
       try {
         // Try exact search first
         let query = `track:${track.title} artist:${track.artist}`;
@@ -55,8 +59,9 @@ router.post('/', async (req, res) => {
 
         if (found) {
           // Server-side dedup: skip if this resolved track is in recent history
+          // But never skip the first track if the user explicitly requested a song
           const resolvedKey = `${found.artists[0]?.name || track.artist}|||${found.name}`.toLowerCase();
-          if (recentSet.has(resolvedKey)) {
+          if (recentSet.has(resolvedKey) && !(directRequest && i === 0)) {
             console.warn(`Skipping repeat: ${found.artists[0]?.name} - ${found.name}`);
             continue;
           }
